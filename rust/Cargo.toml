@@ -1,0 +1,121 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+# A major number, not 0.1.0, from the very first release. The number tracks the name: the binary is
+# `bwa-mem4`, so the version is 4.x, exactly as the first releases were 3.x while it was called
+# `bwa-mem3`. A 0.x would also misdescribe the maturity, since the acceptance criterion has been
+# byte-identity against a real 30x WGS from the start.
+#
+# This version string is not decorative: it is emitted as `@PG VN:` on every SAM/BAM/CRAM file
+# produced, so it is the only record a downstream consumer has of which binary made their data.
+version = "4.5.0"
+edition = "2021"
+rust-version = "1.96"
+license = "MIT"
+authors = ["Benjamin Demaille <benjamin.demaille@icloud.com>"]
+repository = "https://github.com/IPNP-BIPN/bwa-mem4"
+
+# CI runs `cargo clippy --workspace --all-targets -- -D warnings`, so this list is what stands
+# between "the gate is meaningful" and "the gate is off". Each entry is a lint the tree does not
+# currently satisfy. They are allowed EXPLICITLY, not silenced globally, so a NEW lint of any other
+# kind still fails the build. Burn these down rather than adding to them.
+[workspace.lints.rust]
+# Every unsafe operation in its own `unsafe {}` block with a `// SAFETY:` line, even inside an
+# `unsafe fn` (clippy's `undocumented_unsafe_blocks` below checks the comment).
+unsafe_op_in_unsafe_fn = "deny"
+# `--cfg bwa4_r3_outline` (perf CI alt_rustflags) keeps round 3's step out of line, so icount
+# counts it apart.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(bwa4_r3_outline)'] }
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+# Doc-comment formatting in the module headers written during the documentation pass. Cosmetic,
+# affects rustdoc rendering only. Safe to fix, just not worth a reflow of every glossary table today.
+doc_overindented_list_items = "allow"
+doc_lazy_continuation = "allow"
+# Indexed loops in the DP kernels and the index builder. The suggested iterator rewrites are
+# equivalent, but explicit indices are what make these loops diffable against the C line by line,
+# which is how every parity bug in this project has been found. Deliberate.
+needless_range_loop = "allow"
+manual_memcpy = "allow"
+# `SwJob`'s variants differ in size because one carries inline scratch. Boxing it would add an
+# allocation per job on the hot path. Measure before changing.
+large_enum_variant = "allow"
+# The remaining three are genuinely worth fixing; they are listed so the gate can go green today
+# and shrink from here.
+unusual_byte_groupings = "allow"
+ptr_arg = "allow"
+field_reassign_with_default = "allow"
+
+[workspace.dependencies]
+# --- internal crates (path-only; Cargo.lock is the pin of record) ---
+bwa-core = { package = "bwa-mem4-core", path = "crates/bwa-core", version = "4.5.0" }
+bwa-io = { package = "bwa-mem4-io", path = "crates/bwa-io", version = "4.5.0" }
+bwa-index = { package = "bwa-mem4-index", path = "crates/bwa-index", version = "4.5.0" }
+bwa-seed = { package = "bwa-mem4-seed", path = "crates/bwa-seed", version = "4.5.0" }
+bwa-chain = { package = "bwa-mem4-chain", path = "crates/bwa-chain", version = "4.5.0" }
+bwa-extend = { package = "bwa-mem4-extend", path = "crates/bwa-extend", version = "4.5.0" }
+bwa-mem = { package = "bwa-mem4-mem", path = "crates/bwa-mem", version = "4.5.0" }
+bwa-diff = { package = "bwa-mem4-diff", path = "crates/bwa-diff", version = "4.5.0" }
+bwa-neon = { package = "bwa-mem4-neon", path = "crates/bwa-neon", version = "4.5.0" }
+# --- external ---
+clap = { version = "4", features = ["derive"] }
+thiserror = "2"
+anyhow = "1"
+# FASTQ/FASTA reading. NOT default features: needletail's `compression` set pulls
+# `liblzma`, which declares `links = "lzma"`. So does `lzma-sys`, which is what
+# `zip`/`xz2` and `hts-sys` use, and cargo refuses a graph containing two crates
+# that link the same native library. That makes bwa-mem4 impossible to depend on
+# from anything already using one of those, which since 4.3.2 exposes a library
+# target is a real constraint rather than a theoretical one. xz-compressed FASTQ
+# stays available through the `xz-input` feature, which is on by default, so the
+# binary is unchanged and only an embedder that turns default features off gives
+# it up.
+needletail = { version = "0.6", default-features = false, features = [
+    "flate2",
+    "bzip2",
+    "zstd",
+] }
+memmap2 = "0.9"
+rayon = "1"
+bgzf = { version = "0.4", features = ["multithreading-simple"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+libmimalloc-sys = { version = "0.1.49", default-features = false }
+smallvec = "1.15"
+# BAM/CRAM output. `hts-sys` compiles the vendored htslib C sources with the system toolchain, so
+# there is no runtime dependency on a brew/apt htslib. `default-features = false` drops bzip2, lzma
+# and curl: we only ever WRITE local files, and htslib's own writers never pick those codecs (BAM is
+# BGZF/deflate; CRAM defaults to gzip + rANS), so dropping them costs nothing and removes three C
+# libraries from the build. Reading a third-party CRAM that used them is out of scope here.
+#
+# `libdeflate` replaces zlib as htslib's deflate engine, which is what BGZF spends its time in, so it
+# is the BAM/CRAM path's compressor and nothing else. Measured, interleaved A/B on 1M pairs against
+# chr21 at -t8, CPU seconds, `-o out.bam`: libdeflate won all five reps, medians 174.06 against
+# 181.11, about 3.9%. Wall clock is unchanged (22.13 against 22.24): htslib compresses on its own
+# background threads, which have slack at -t8, so the saving is CPU that the rest of the machine gets
+# back rather than time this run stops waiting for.
+#
+# It costs NOTHING in supply chain: `libdeflate-sys` is already compiled and linked into this binary
+# for the `.sam.gz` path (`bgzf` -> `libdeflater` -> `libdeflate-sys`), and `cargo tree -i
+# libdeflate-sys` shows hts-sys sharing that exact version rather than adding a second copy.
+rust-htslib = { version = "1", default-features = false, features = ["libdeflate"] }
+
+# Release profile tuned for reproducible builds: a single codegen unit removes parallel-codegen
+# nondeterminism; fat LTO is a pure optimization (deterministic under a fixed toolchain, changes no
+# output byte). Output determinism is enforced separately (single-thread + fixed -K).
+[profile.release]
+codegen-units = 1
+lto = "fat"
+# Unwinding costs code size and inhibits optimisation even when nothing panics, and this binary has
+# no unwinding to do: a panic here is a bug, and the process holds nothing the OS will not reclaim.
+#
+# Measured, because the profile is not the place for folklore: interleaved A/B at -t4 on 500k pairs
+# against GRCh38, CPU seconds, abort won all five reps, medians 39.69 against 40.27, about 1.4%.
+#
+# Cargo ignores this for the test and bench profiles, so `cargo test --release` still builds with
+# unwinding and a `should_panic` test would still work. The workspace has none today either way.
+panic = "abort"

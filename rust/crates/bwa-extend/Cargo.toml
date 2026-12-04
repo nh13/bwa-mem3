@@ -1,0 +1,28 @@
+[package]
+name = "bwa-mem4-extend"
+description = "Scalar reference Smith-Waterman and the SwBackend acceptance harness for bwa-mem4."
+readme = "../../README.md"
+keywords = ["bioinformatics", "alignment", "genomics", "bwa"]
+categories = ["science"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+hyalite = "0.4"
+# Pinned exactly: it refuses to run unless `gungraun-runner` is the same version, and the image in
+# scripts/docker_gates.Dockerfile installs that one.
+gungraun = "=0.19.3"
+
+[[bench]]
+name = "global_icount"
+harness = false
+
+[dependencies]
+bwa-core = { workspace = true }
